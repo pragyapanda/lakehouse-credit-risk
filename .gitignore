@@ -1,0 +1,16 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Databricks bundle state
+.databricks/
+
+# Secrets
+.env
+.env.*
+.databrickscfg
+
+# OS
+.DS_Store
