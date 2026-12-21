@@ -47,7 +47,7 @@ status = silver.invoice_status(invoices, payments, as_of_date)
 # MAGIC %md
 # MAGIC ## Checks
 # MAGIC
-# MAGIC Simple expectations. If one fails the task fails, so bad data never reaches gold.
+# MAGIC Hard expectations. If one fails the task fails. How much of the batch went to quarantine is judged by the next task, `quality_gate`, which routes the run instead of failing it.
 
 # COMMAND ----------
 
@@ -59,7 +59,6 @@ checks = {
     "every payment matches an invoice": bool(payments["invoice_id"].isin(invoices["invoice_id"]).all()),
     "every customer has a credit limit": bool(customers["customer_id"].isin(limits["customer_id"]).all()),
     "outstanding never exceeds invoice amount": bool((status["outstanding_amount"] <= status["amount"] + 0.01).all()),
-    "quarantine under 5% of invoices": len(rej_invoices) < 0.05 * len(bronze["invoices"]),
 }
 for name, ok in checks.items():
     print(("PASS " if ok else "FAIL ") + name)
