@@ -53,10 +53,13 @@ flowchart LR
 | `00_setup` | nothing | schema, `landing` volume | Catalog and schema are widgets, default `workspace` and `credit_risk`. |
 | `01_bronze` | generator | CSV in the volume, four `bronze_*` tables | Every column stays a string. Adds `_ingested_at` and `_source_file`. |
 | `02_silver` | `bronze_*` | five `silver_*` tables plus `silver_quarantine` | Types, dedupes, applies rules, fails the task if a check fails. |
+| `02b_quality_gate` | `bronze_*`, `silver_quarantine` | task values `gate`, `summary` | Quarantine rate per table against a threshold. Decides pass or fail, never fails itself. |
+| `05_quality_alert` | task value `summary` | `ops_quality_alerts` | Runs only on fail. Logs the reason, then fails so the owner gets the email. |
 | `03_gold` | `silver_*` | four `gold_*` tables | Exposure, aging, DSO, review cases. |
+| `06_country_review` | `gold_review_cases` | one row in `gold_country_review` | Runs once per country in a for-each task. Replaces only its own country's row. |
 | `04_ml_late_payment` | `silver_*` | MLflow run, UC model, two `gold_*` tables | Logistic regression, time based split, `champion` alias. |
 
-The job in `databricks.yml` runs these five in a straight line. Each task depends on the one before.
+The job in `databricks.yml` starts on file arrival, routes on the quality gate with a condition task, and fans out per country with a for-each task. [orchestration.md](orchestration.md) has the diagram and the reasons.
 
 ## Where the logic lives
 
