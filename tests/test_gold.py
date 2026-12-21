@@ -82,3 +82,16 @@ def test_gold_on_generated_data_is_consistent(clean):
     assert abs(ex["open_exposure"].sum() - ag["outstanding_amount"].sum()) < 0.05
     assert len(ex) == len(clean["customers"])
     assert set(ag["aging_bucket"]) <= set(gold.AGING_BUCKETS)
+
+
+def test_country_summary_counts_one_country(clean):
+    from credit_risk import gold, silver
+
+    limits_now = silver.current_limits(clean["limits"], "2026-09-30")
+    exposure = gold.customer_exposure(clean["customers"], limits_now, clean["status"])
+    dso = gold.days_sales_outstanding(clean["status"], "2026-09-30")
+    cases = gold.review_cases(exposure, dso)
+    rows = [gold.country_summary(cases, c) for c in sorted(cases["country"].unique())]
+    assert sum(int(r["customers_to_review"].iloc[0]) for r in rows) == len(cases)
+    empty = gold.country_summary(cases, "XX")
+    assert int(empty["customers_to_review"].iloc[0]) == 0
