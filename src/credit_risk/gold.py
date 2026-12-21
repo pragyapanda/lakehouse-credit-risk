@@ -113,3 +113,22 @@ def review_cases(exposure: pd.DataFrame, dso: pd.DataFrame) -> pd.DataFrame:
         .sort_values(["priority", "open_exposure"], ascending=[True, False])
         .reset_index(drop=True)
     )
+
+
+def country_summary(cases: pd.DataFrame, country: str) -> pd.DataFrame:
+    """One row for one country: how many customers to review and how much money is at stake.
+
+    The job runs this once per country with a for-each task, so each market's
+    credit team gets its own line even when another country's run fails.
+    """
+    sub = cases[cases["country"] == country]
+    return pd.DataFrame(
+        [
+            {
+                "country": country,
+                "customers_to_review": int(len(sub)),
+                "high_priority": int((sub["priority"] == "high").sum()),
+                "open_exposure_under_review": float(sub["open_exposure"].sum()),
+            }
+        ]
+    )
