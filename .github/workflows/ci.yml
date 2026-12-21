@@ -1,0 +1,22 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test-and-validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt
+      - run: pytest -q
+      - uses: databricks/setup-cli@main
+      - name: Check the bundle against the CLI schema
+        run: |
+          databricks bundle schema > /tmp/bundle_schema.json
+          python scripts/validate_bundle.py /tmp/bundle_schema.json
