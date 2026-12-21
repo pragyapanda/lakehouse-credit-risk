@@ -1,6 +1,7 @@
 # Databricks Asset Bundle for the credit risk lakehouse.
-# Checked against the bundle JSON schema from Databricks CLI v1.28.0
-# (`databricks bundle schema`). Not deployed to a live workspace by this build.
+# Validated against the bundle JSON schema from Databricks CLI v1.28.0
+# (`databricks bundle schema`, see scripts/validate_bundle.py).
+# Not deployed to a live workspace by this build.
 
 bundle:
   name: lakehouse_credit_risk
@@ -13,13 +14,46 @@ variables:
   schema:
     description: Schema that holds every bronze, silver and gold table.
     default: credit_risk
+  alert_email:
+    description: Who hears about a failed or slow run. Set per target.
+    default: credit-data-owner@example.com
+  max_quarantine_rate:
+    description: Share of a source table that may land in quarantine before the run stops at the quality gate.
+    default: "0.05"
 
 resources:
   jobs:
     credit_risk_pipeline:
       name: credit_risk_pipeline
-      description: Synthetic credit risk lakehouse. Setup, bronze, silver, gold, then the late payment model.
+      description: >-
+        Weekly credit risk refresh. Bronze, silver, a quality gate that routes the run,
+        gold, a per-country review fanned out with for-each, and the late payment model.
       max_concurrent_runs: 1
+      timeout_seconds: 3600
+      tags:
+        domain: credit_risk
+        owner: product
+
+      # Start when the supplier's new extract lands, not on a clock.
+      trigger:
+        pause_status: UNPAUSED
+        file_arrival:
+          url: /Volumes/${var.catalog}/${var.schema}/landing/
+          min_time_between_triggers_seconds: 900
+          wait_after_last_change_seconds: 300
+
+      # Tell the owner about failures, and about runs that drift past 30 minutes.
+      email_notifications:
+        on_failure:
+          - ${var.alert_email}
+        on_duration_warning_threshold_exceeded:
+          - ${var.alert_email}
+      health:
+        rules:
+          - metric: RUN_DURATION_SECONDS
+            op: GREATER_THAN
+            value: 1800
+
       # Job parameters are passed to every notebook and read with dbutils.widgets.
       parameters:
         - name: catalog
@@ -30,27 +64,79 @@ resources:
           default: "2026-09-30"
         - name: seed
           default: "42"
+
       # No clusters, job_clusters or new_cluster anywhere: notebook tasks run
       # on serverless compute, which is the only compute on Free Edition.
       tasks:
         - task_key: setup
           notebook_task:
             notebook_path: ./notebooks/00_setup.py
+
         - task_key: bronze
           depends_on:
             - task_key: setup
+          # Landing files can arrive half-written; one quiet retry fixes most of it.
+          max_retries: 2
+          min_retry_interval_millis: 120000
+          retry_on_timeout: true
+          timeout_seconds: 900
           notebook_task:
             notebook_path: ./notebooks/01_bronze.py
+
         - task_key: silver
           depends_on:
             - task_key: bronze
           notebook_task:
             notebook_path: ./notebooks/02_silver.py
-        - task_key: gold
+
+        - task_key: quality_gate
           depends_on:
             - task_key: silver
           notebook_task:
+            notebook_path: ./notebooks/02b_quality_gate.py
+            base_parameters:
+              max_quarantine_rate: ${var.max_quarantine_rate}
+
+        # Route on the gate's task value instead of failing the whole job.
+        - task_key: gate_passed
+          depends_on:
+            - task_key: quality_gate
+          condition_task:
+            op: EQUAL_TO
+            left: "{{tasks.quality_gate.values.gate}}"
+            right: "pass"
+
+        - task_key: quality_alert
+          depends_on:
+            - task_key: gate_passed
+              outcome: "false"
+          notebook_task:
+            notebook_path: ./notebooks/05_quality_alert.py
+            base_parameters:
+              summary: "{{tasks.quality_gate.values.summary}}"
+
+        - task_key: gold
+          depends_on:
+            - task_key: gate_passed
+              outcome: "true"
+          notebook_task:
             notebook_path: ./notebooks/03_gold.py
+
+        # One child run per market, two at a time. A failed country retries alone.
+        - task_key: country_review
+          depends_on:
+            - task_key: gold
+          for_each_task:
+            inputs: '["NL", "BE", "DE", "FR", "ES", "PL"]'
+            concurrency: 2
+            task:
+              task_key: country_review_iteration
+              max_retries: 1
+              notebook_task:
+                notebook_path: ./notebooks/06_country_review.py
+                base_parameters:
+                  country: "{{input}}"
+
         - task_key: ml_late_payment
           depends_on:
             - task_key: gold
@@ -58,8 +144,19 @@ resources:
             notebook_path: ./notebooks/04_ml_late_payment.py
 
 targets:
+  # Development mode prefixes resource names with [dev <user>] and pauses
+  # the file arrival trigger, so a deploy from a laptop never fires on its own.
   dev:
     mode: development
     default: true
+
+  # Production: same code, promoted from main by CI, with the real owner on alerts.
+  prod:
+    mode: production
+    workspace:
+      root_path: /Workspace/Shared/.bundle/${bundle.name}/${bundle.target}
+    variables:
+      schema: credit_risk_prod
+      alert_email: credit-ops@example.com
     # The workspace host comes from your CLI profile (databricks auth login),
-    # so no URL is committed here. Add `workspace: host: ...` if you prefer.
+    # so no URL is committed here.
